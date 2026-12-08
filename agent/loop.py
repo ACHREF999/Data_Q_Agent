@@ -1,0 +1,108 @@
+"""The agent loop.
+
+There is no cleaning pipeline here. Each turn: send the conversation to the LLM,
+execute whatever tools it chose, return the results. The LLM decides what to
+investigate, when to repair, when to flag, and when to stop.
+
+The loop only adds:
+  * a turn budget (with a warning near the end),
+  * trimming of old tool outputs so the context stays bounded
+    (the agent can call get_notebook to recover its state),
+  * a full trace on disk for analysis and the report.
+"""
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+
+from agent.llm import MalformedToolCall
+from agent.prompts import SYSTEM_PROMPT, task_message
+from tools.registry import ToolRegistry, serialize_result
+
+KEEP_FULL_TOOL_RESULTS = 8
+TRIMMED_CHARS = 400
+
+
+def _trim_old_results(messages: list[dict]) -> list[dict]:
+    tool_idx = [i for i, m in enumerate(messages) if m["role"] == "tool"]
+    old = set(tool_idx[:-KEEP_FULL_TOOL_RESULTS])
+    out = []
+    for i, m in enumerate(messages):
+        if i in old and len(m["content"]) > TRIMMED_CHARS:
+            m = {**m, "content": m["content"][:TRIMMED_CHARS] + " ...[old result trimmed; re-run the tool or call get_notebook]"}
+        out.append(m)
+    return out
+
+
+def run_agent(ctx, registry: ToolRegistry, llm, max_steps: int = 50, trace_path: str | None = None, verbose: bool = True) -> list[dict]:
+    state = ctx.agent_state
+    messages = [
+        {"role": "system", "content": SYSTEM_PROMPT.format(max_steps=max_steps)},
+        {"role": "user", "content": task_message(len(ctx.df), list(ctx.df.columns))},
+    ]
+    tools = registry.schemas()
+    trace = open(trace_path, "w", encoding="utf-8") if trace_path else None
+    idle_turns = 0
+
+    def log(record: dict) -> None:
+        if trace:
+            trace.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
+            trace.flush()
+
+    try:
+        for step in range(1, max_steps + 1):
+            state.step = step
+            if step == max_steps - 3:
+                messages.append({"role": "user", "content": "Only 3 turns left. Verify or roll back pending repairs, "
+                                 "set a final status on every hypothesis, and call finish."})
+            t0 = time.time()
+            try:
+                reply = llm.chat(_trim_old_results(messages), tools)
+            except MalformedToolCall as e:
+                # tell the agent and let it try again rather than crashing the run
+                note = (f"Your last tool call was malformed and rejected by the API: {e}. "
+                        f"Call tools by their exact names: {registry.names()}.")
+                messages.append({"role": "user", "content": note})
+                log({"step": step, "type": "malformed_tool_call", "detail": str(e)})
+                print(f"\n[{step}] malformed tool call, asking the agent to retry")
+                continue
+            except Exception as e:
+                # unrecoverable (quota, auth...): stop cleanly so results are still saved
+                state.stop_reason = f"LLM error: {type(e).__name__}: {e}"
+                log({"step": step, "type": "llm_error", "detail": state.stop_reason})
+                print(f"\n[{step}] stopping: {state.stop_reason[:300]}")
+                break
+            messages.append(reply)
+            calls = reply.get("tool_calls") or []
+            log({"step": step, "type": "assistant", "content": reply["content"],
+                 "tool_calls": [{"name": c["function"]["name"], "arguments": c["function"]["arguments"]} for c in calls],
+                 "seconds": round(time.time() - t0, 1)})
+            if verbose and reply["content"]:
+                print(f"\n[{step}] {reply['content'][:600]}")
+
+            if not calls:
+                idle_turns += 1
+                if idle_turns >= 3:
+                    break
+                messages.append({"role": "user", "content": "Continue the investigation using tools, or call finish if you are done."})
+                continue
+            idle_turns = 0
+
+            for call in calls:
+                name, args = call["function"]["name"], call["function"]["arguments"]
+                result = registry.execute(name, args, ctx)
+                if call is calls[-1]:   # a visible clock helps the agent pace itself (first key: survives truncation)
+                    result = {"turn": f"{step} of {max_steps} used", **result}
+                content = serialize_result(result)
+                messages.append({"role": "tool", "tool_call_id": call["id"], "content": content})
+                log({"step": step, "type": "tool", "name": name, "arguments": args, "result": content})
+                if verbose:
+                    flag = "ERROR " if "error" in result else ""
+                    print(f"    -> {name}({args[:160]}) {flag}{content[:160]}")
+            if state.finished:
+                break
+    finally:
+        if trace:
+            trace.close()
+    return messages
