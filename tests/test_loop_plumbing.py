@@ -29,14 +29,18 @@ class ScriptedLLM:
         plan = {"hypothesis_id": "H1", "rationale": "test",
                 "operations": [{"kind": "fill_from_dependency", "column": "City", "lhs": ["ZipCode"]}],
                 "postconditions": [{"kind": "dependency_holds", "lhs": ["ZipCode"], "rhs": "City"}]}
+        bad_plan = {"hypothesis_id": "H2", "rationale": "test",   # its postcondition cannot hold -> fails verification
+                    "operations": [{"kind": "set_value", "column": "State", "row_ids": ["1"], "value": "zz"}],
+                    "postconditions": [{"kind": "values_absent", "column": "State", "values": ["zz"]}]}
         script = {
-            1: [call(1, "profile_dataset", sample_rows=1), call(2, "record_hypothesis", statement="s", columns=["City"], evidence="e")],
-            2: [call(3, "preview_repair", plan=plan)],
-            3: [call(4, "apply_repair", preview_id=last.get("preview_id", "?"))],
-            4: [call(5, "finish", summary="too early")],          # must be refused
-            5: [call(6, "verify_repair", op_id=self.op_id)],
-            6: [call(7, "update_hypothesis", hypothesis_id="H1", status="repaired", evidence="verified")],
-            7: [call(8, "finish", summary="done")],
+            1: [call(1, "profile_dataset", sample_rows=99),       # over the limit: clamped, not an error
+                call(2, "record_hypothesis", statement="s", columns=["City"], evidence="e"),
+                call(3, "record_hypothesis", statement="s2", columns=["State"], evidence="e")],
+            2: [call(4, "preview_repair", plan=plan)],
+            3: [call(5, "apply_repair", preview_id=last.get("preview_id", "?"))],   # verified automatically
+            4: [call(6, "preview_repair", plan=bad_plan)],
+            5: [call(7, "apply_repair", preview_id=last.get("preview_id", "?"))],   # fails verification
+            6: [call(8, "finish", summary="too early")],          # refused: failed op + open hypothesis
         }
         return {"role": "assistant", "content": f"turn {self.turn}", "tool_calls": script.get(self.turn, [])}
 
@@ -44,12 +48,19 @@ class ScriptedLLM:
 def main():
     ctx = ToolContext.from_dataframe(load_table("data/dirty/hospital.csv", "index"))
     ctx.agent_state = AgentState()
-    msgs = run_agent(ctx, build_registry(), ScriptedLLM(), max_steps=10, verbose=False)
-    tool_results = [json.loads(m["content"]) for m in msgs if m["role"] == "tool"]
-    assert "error" in tool_results[4], "finish should be refused while a repair is unverified"
-    assert tool_results[5]["passed"] is True
-    assert ctx.agent_state.finished and ctx.agent_state.step == 7
-    print("loop plumbing OK:", len(tool_results), "tool calls; refused early finish; verified op; finished at step 7")
+    msgs = run_agent(ctx, build_registry(), ScriptedLLM(), max_steps=20, verbose=False)
+    res = [json.loads(m["content"]) for m in msgs if m["role"] == "tool"]
+    assert res[0]["arguments_adjusted"] and "error" not in res[0], "over-limit argument should be clamped"
+    assert res[4]["status"] == "verified" and res[4]["verification"]["passed"], "apply should verify automatically"
+    assert ctx.agent_state.hypotheses["H1"].status == "repaired", "verified repair should mark its hypothesis"
+    assert res[6]["status"] == "verification_failed"
+    assert "error" in res[7], "finish should be refused while a repair failed verification"
+    rolled = ctx.agent_state.auto_rolled_back
+    assert [r["op_id"] for r in rolled] == [res[6]["op_id"]], f"failed op should be rolled back at the end: {rolled}"
+    assert ctx.df.loc["1", "State"] != "zz", "the unverified change must not survive the session"
+    verified = [o for o in ctx.operations.values() if o.status == "verified"]
+    assert len(verified) == 1 and (ctx.df != ctx.original).values.sum() == len(verified[0].changes)
+    print("loop plumbing OK:", len(res), "tool calls; clamped args; auto-verify; refused finish; failed repair rolled back at end")
 
 
 if __name__ == "__main__":

@@ -9,6 +9,8 @@ def write_report(ctx, metrics: dict | None, path: str) -> None:
     L += ["## Agent summary", "", st.final_summary or "_The agent did not call finish (budget exhausted)._", ""]
     if st.stop_reason:
         L += [f"**Run stopped early:** {st.stop_reason}", ""]
+    if st.auto_rolled_back:
+        L += [f"**Unverified repairs rolled back at the end:** {st.auto_rolled_back}", ""]
     L += [f"Turns used: {st.step}", ""]
 
     L += ["## Hypotheses", "", "| id | status | columns | statement |", "|---|---|---|---|"]

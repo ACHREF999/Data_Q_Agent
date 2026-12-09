@@ -23,22 +23,26 @@ def build_registry(include_agent_tools: bool = True) -> ToolRegistry:
     reg.register(T("find_dependencies", "Discover (approximate) functional dependencies A -> B over the whole table: "
                    "column(s) A whose value determines B in most rows. Broken dependencies point to errors.",
                    dependencies.FindDependenciesArgs, dependencies.find_dependencies))
-    reg.register(T("check_dependency", "Inspect one dependency lhs -> rhs: the groups where rhs disagrees, majority vs "
-                   "minority values, their similarity, and example row ids.",
+    reg.register(T("check_dependency", "Inspect lhs -> rhs for up to 6 rhs columns in one call: per rhs, the groups "
+                   "where it disagrees, majority vs minority values, their similarity, and example row ids.",
                    dependencies.CheckDependencyArgs, dependencies.check_dependency))
     reg.register(T("find_similar_values", "Find values in a column that may denote the same thing: identical after "
                    "normalization, or fuzzy (edit-similar). Optional context columns help tell look-alikes apart.",
                    similarity.FindSimilarValuesArgs, similarity.find_similar_values))
     # --- controlled modification
-    reg.register(T("preview_repair", "Compute (without applying) the cell changes a RepairPlan would make. "
-                   "Requires a recorded hypothesis and postconditions covering every repaired column.",
+    reg.register(T("preview_repair", "Compute (without applying) the cell changes a RepairPlan would make, and predict "
+                   "whether verification would pass. Requires a recorded hypothesis and postconditions covering "
+                   "every repaired column.",
                    repair.PreviewRepairArgs, repair.preview_repair, mutating=True))
-    reg.register(T("apply_repair", "Apply a previewed repair. Rejected if the data changed since the preview.",
+    reg.register(T("apply_repair", "Apply a previewed repair and verify it automatically: changes present, no "
+                   "unexplained changes, your postconditions before vs after, and an independent check that strong "
+                   "relationships in the data did not get clearly worse. Earlier repairs that failed verification "
+                   "are re-checked. Rejected if the data changed since the preview.",
                    repair.ApplyRepairArgs, repair.apply_repair, mutating=True))
     reg.register(T("rollback_repair", "Undo an applied repair, restoring original values.",
                    repair.RollbackRepairArgs, repair.rollback_repair, mutating=True))
-    reg.register(T("verify_repair", "Independently verify an applied repair: changes present, no unexplained changes "
-                   "in the table, postconditions checked before vs after.",
+    reg.register(T("verify_repair", "Verify an applied repair again, e.g. after a corrective repair (apply_repair "
+                   "already verifies once). If it passes, the repair's hypothesis is marked 'repaired' automatically.",
                    verify.VerifyRepairArgs, verify.verify_repair, mutating=True))
     if include_agent_tools:
         from agent import meta_tools as M

@@ -15,6 +15,7 @@ from tools.registry import ToolRegistry
 
 
 def run_fixed_pipeline(ctx, reg: ToolRegistry, min_confidence: float = 0.9, verbose: bool = True) -> dict:
+    ctx.verify_repairs = False   # by design: no judgement, no verification (it never verified its repairs)
     prof = reg.call("profile_dataset", ctx, sample_rows=0)
     placeholders = [r["value"] for r in prof["values_recurring_across_columns"] if r["n_columns"] >= 3]
     log = {"placeholders": placeholders, "dependency_repairs": [], "normalization_repairs": []}

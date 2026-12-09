@@ -7,6 +7,13 @@ DeepSeek, local Ollama...). Configure with environment variables or a .env file:
     DQ_LLM_BASE_URL=...     provider endpoint (omit for OpenAI)
     DQ_LLM_API_KEY=...      key
     DQ_LLM_MIN_INTERVAL=13  optional: minimum seconds between calls (free tiers)
+    DQ_LLM_TEMPERATURE=0    optional: sampling temperature (default 0, for repeatable runs;
+                            empty = provider default)
+    DQ_LLM_REASONING=medium optional: ask the model to think before answering
+                            (minimal / low / medium / high; empty = not requested).
+                            Sent as OpenRouter's `reasoning: {effort: ...}`; the model's
+                            reasoning is kept on the assistant message and sent back,
+                            so it remembers its plan across tool calls.
 
 The agent only depends on `chat(messages, tools) -> assistant message dict`, so a
 native backend for another provider can be added behind the same method.
@@ -67,8 +74,15 @@ class LLMClient:
             timeout=300,
         )
         self.min_interval = float(os.environ.get("DQ_LLM_MIN_INTERVAL") or 0)
+        t = os.environ.get("DQ_LLM_TEMPERATURE", "0").strip()
+        self.temperature: float | None = float(t) if t else None
+        self.reasoning: str | None = os.environ.get("DQ_LLM_REASONING", "").strip().lower() or None
+        self.last_finish_reason: str | None = None
         self._last_call = 0.0
-        self.usage = {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "rate_limit_waits": 0, "malformed_retries": 0}
+        self.usage = {"calls": 0, "requests_sent": 0, "prompt_tokens": 0, "completion_tokens": 0,
+                      "reasoning_tokens": 0, "rate_limit_waits": 0, "malformed_retries": 0}
+        # hard cap on HTTP requests actually sent, retries included (None = no cap)
+        self.max_requests: int | None = None
 
     def chat(self, messages: list[dict], tools: list[dict] | None = None) -> dict:
         import openai
@@ -76,12 +90,19 @@ class LLMClient:
         kwargs = {"model": self.model, "messages": messages}
         if tools:
             kwargs.update(tools=tools, tool_choice="auto")
+        if self.temperature is not None:
+            kwargs["temperature"] = self.temperature
+        if self.reasoning:
+            kwargs["extra_body"] = {"reasoning": {"effort": self.reasoning}}
         malformed = 0
         for attempt in range(MAX_ATTEMPTS):
             wait = self.min_interval - (time.time() - self._last_call)
             if wait > 0:
                 time.sleep(wait)
+            if self.max_requests is not None and self.usage["requests_sent"] >= self.max_requests:
+                raise LLMError(f"Request cap reached ({self.max_requests} requests sent, retries included).")
             self._last_call = time.time()
+            self.usage["requests_sent"] += 1
             try:
                 resp = self.client.chat.completions.create(**kwargs)
                 break
@@ -93,6 +114,18 @@ class LLMClient:
                 print(f"    (rate limited, waiting {delay:.0f}s)")
                 time.sleep(delay)
             except openai.BadRequestError as e:
+                if "temperature" in str(e).lower() and "temperature" in kwargs:
+                    # some models only accept their default temperature
+                    print("    (provider rejected the temperature setting; continuing without it)")
+                    self.temperature = None
+                    kwargs.pop("temperature")
+                    continue
+                if "reasoning" in str(e).lower() and "extra_body" in kwargs:
+                    # providers without the reasoning option: continue without it
+                    print("    (provider rejected the reasoning setting; continuing without it)")
+                    self.reasoning = None
+                    kwargs.pop("extra_body")
+                    continue
                 if "tool_use_failed" not in str(e):
                     raise LLMError(f"Request rejected: {str(e)[:500]}")
                 # the model generated an invalid tool call; generations are random, so retry
@@ -118,8 +151,20 @@ class LLMClient:
         if resp.usage:
             self.usage["prompt_tokens"] += resp.usage.prompt_tokens or 0
             self.usage["completion_tokens"] += resp.usage.completion_tokens or 0
-        msg = resp.choices[0].message
+            details = getattr(resp.usage, "completion_tokens_details", None)
+            self.usage["reasoning_tokens"] += getattr(details, "reasoning_tokens", None) or 0
+        choice = resp.choices[0]
+        self.last_finish_reason = choice.finish_reason
+        msg = choice.message
         out = {"role": "assistant", "content": msg.content or ""}
+        # the model's thinking (provider extension fields): sent back unmodified on the
+        # next request so the model keeps its plan across tool calls
+        extra = msg.model_extra or {}
+        reasoning = extra.get("reasoning") or extra.get("reasoning_content")
+        if reasoning:
+            out["reasoning"] = reasoning
+        if extra.get("reasoning_details"):
+            out["reasoning_details"] = extra["reasoning_details"]
         if msg.tool_calls:
             # keep provider-specific extra fields (some providers require them echoed back)
             out["tool_calls"] = [tc.model_dump(exclude_none=True) for tc in msg.tool_calls]

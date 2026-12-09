@@ -56,15 +56,26 @@ class ToolRegistry:
             return {"error": f"Unknown tool '{name}'. Available: {self.names()}"}
         if tool.mutating and not allow_mutating:
             return {"error": f"Tool '{name}' modifies data and is not allowed in this run."}
+        adjusted: list[str] = []
         try:
             raw = json.loads(arguments) if isinstance(arguments, str) and arguments.strip() else (arguments or {})
-            args = tool.args_model.model_validate(raw)
+            try:
+                args = tool.args_model.model_validate(raw)
+            except ValidationError as e:
+                # a number or list just over its limit is clamped (with a note) instead of costing a turn
+                raw, adjusted = _clamp_to_limits(raw, e)
+                if not adjusted:
+                    raise
+                args = tool.args_model.model_validate(raw)
         except json.JSONDecodeError as e:
             return {"error": f"Arguments are not valid JSON: {e}"}
         except ValidationError as e:
             return {"error": "Invalid arguments", "details": e.errors(include_url=False, include_context=False)[:6]}
         try:
-            return tool.func(ctx, args)
+            result = tool.func(ctx, args)
+            if adjusted and isinstance(result, dict):
+                result = {"arguments_adjusted": adjusted, **result}
+            return result
         except ToolError as e:
             return {"error": str(e)}
         except Exception as e:  # a bug in a tool should not kill the agent run
@@ -76,6 +87,29 @@ class ToolRegistry:
         if "error" in result:
             raise RuntimeError(f"{name} failed: {result}")
         return result
+
+
+def _clamp_to_limits(raw: Any, error: ValidationError) -> tuple[Any, list[str]]:
+    """Fix top-level arguments that only exceed a numeric bound or a maximum list length.
+    Returns the corrected arguments and notes; no notes if anything else is wrong."""
+    if not isinstance(raw, dict):
+        return raw, []
+    fixed, notes = dict(raw), []
+    for err in error.errors(include_url=False):
+        loc, ctx = err.get("loc", ()), err.get("ctx") or {}
+        if len(loc) != 1 or loc[0] not in fixed:
+            return raw, []
+        name = loc[0]
+        if err["type"] in ("less_than_equal", "less_than") and "le" in ctx:
+            notes.append(f"{name}: {fixed[name]} -> {ctx['le']} (maximum)")
+            fixed[name] = ctx["le"]
+        elif err["type"] == "too_long" and "max_length" in ctx and isinstance(fixed[name], list):
+            n = ctx["max_length"]
+            notes.append(f"{name}: only the first {n} were used (maximum); not processed: {fixed[name][n:]}")
+            fixed[name] = fixed[name][:n]
+        else:
+            return raw, []
+    return fixed, notes
 
 
 def serialize_result(result: dict, max_chars: int = MAX_RESULT_CHARS) -> str:

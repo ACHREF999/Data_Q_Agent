@@ -1,10 +1,14 @@
 """Dataset- and column-level profiling (read-only)."""
 from __future__ import annotations
 
+import json
+
 import pandas as pd
 from pydantic import BaseModel, Field
 
 from tools.common import require_columns, value_shape
+
+RESULT_BUDGET = 5500   # chars; the registry truncates results above 6000
 
 
 def _is_number(v: str) -> bool:
@@ -48,7 +52,7 @@ def profile_dataset(ctx, args: ProfileDatasetArgs) -> dict:
     recurring.sort(key=lambda r: (r["n_columns"], r["total_count"]), reverse=True)
 
     sample = df.sample(min(args.sample_rows, len(df)), random_state=0).reset_index().to_dict(orient="records")
-    return {
+    out = {
         "n_rows": len(df),
         "n_columns": df.shape[1],
         "columns": columns,
@@ -56,6 +60,12 @@ def profile_dataset(ctx, args: ProfileDatasetArgs) -> dict:
         "sample_rows": sample,
         "note": "All values are strings. Recurring non-numeric values may be missing-value placeholders.",
     }
+    # wide tables: show fewer sample rows rather than have the result truncated
+    while sample and len(json.dumps(out, default=str)) > RESULT_BUDGET:
+        sample.pop()
+    if len(sample) < args.sample_rows:
+        out["sample_rows_note"] = f"{len(sample)} of {args.sample_rows} sample rows shown (result size limit); use query_rows for more."
+    return out
 
 
 # ---------------------------------------------------------------- profile_column

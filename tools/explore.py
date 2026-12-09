@@ -41,17 +41,18 @@ def get_distinct_values(ctx, args: GetDistinctValuesArgs) -> dict:
 class QueryRowsArgs(BaseModel):
     conditions: list[RowCondition] = Field(default_factory=list, description="AND-combined filters. Empty = all rows.")
     row_ids: list[str] | None = Field(None, description="Optional: restrict to these row ids.")
-    columns: list[str] | None = Field(None, description="Columns to return (default: all).")
+    columns: list[str] | None = Field(None, description="Columns to return (default: all). row_id is always included.")
     offset: int = Field(0, ge=0)
     limit: int = Field(20, ge=1, le=100)
 
 
 def query_rows(ctx, args: QueryRowsArgs) -> dict:
     df = ctx.df
-    if args.columns:
-        require_columns(df, args.columns)
+    columns = [c for c in (args.columns or []) if c != "row_id"]
+    if columns:
+        require_columns(df, columns)
     mask = build_mask(df, args.conditions, args.row_ids)
-    matched = df.loc[mask, args.columns] if args.columns else df.loc[mask]
+    matched = df.loc[mask, columns] if columns else df.loc[mask]
     page = matched.iloc[args.offset: args.offset + args.limit].reset_index().to_dict(orient="records")
     return {
         "total_matched": int(mask.sum()),

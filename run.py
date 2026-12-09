@@ -37,9 +37,11 @@ def run_one(method: str, name: str, max_steps: int, out_root: Path) -> dict:
         from agent.llm import LLMClient
         from agent.loop import run_agent
         llm = LLMClient()
+        llm.max_requests = max_steps     # never more requests than turns, even with retries
         ctx.agent_state = AgentState()
         run_agent(ctx, build_registry(), llm, max_steps=max_steps, trace_path=str(out / "trace.jsonl"))
-        extra = {"llm_usage": llm.usage, "model": llm.model}
+        extra = {"llm_usage": llm.usage, "model": llm.model, "temperature": llm.temperature,
+                 "reasoning": llm.reasoning}
     elif method == "fixed":
         from baselines.fixed_pipeline import run_fixed_pipeline
         extra = run_fixed_pipeline(ctx, build_registry(include_agent_tools=False))
@@ -48,7 +50,8 @@ def run_one(method: str, name: str, max_steps: int, out_root: Path) -> dict:
         from baselines.one_shot_llm import run_one_shot
         llm = LLMClient()
         extra = run_one_shot(ctx, build_registry(include_agent_tools=False), llm)
-        extra.update(llm_usage=llm.usage, model=llm.model)
+        extra.update(llm_usage=llm.usage, model=llm.model, temperature=llm.temperature,
+                     reasoning=llm.reasoning)
     else:
         raise ValueError(method)
     seconds = round(time.time() - t0, 1)

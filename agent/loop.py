@@ -6,7 +6,7 @@ investigate, when to repair, when to flag, and when to stop.
 
 The loop only adds:
   * a turn budget (with a warning near the end),
-  * trimming of old tool outputs so the context stays bounded
+  * trimming of old tool outputs and old reasoning so the context stays bounded
     (the agent can call get_notebook to recover its state),
   * a full trace on disk for analysis and the report.
 """
@@ -18,19 +18,29 @@ from pathlib import Path
 
 from agent.llm import MalformedToolCall
 from agent.prompts import SYSTEM_PROMPT, task_message
+from tools.repair import rollback_unverified
 from tools.registry import ToolRegistry, serialize_result
 
 KEEP_FULL_TOOL_RESULTS = 8
 TRIMMED_CHARS = 400
+KEEP_REASONING_TURNS = 3       # the model's thinking is sent back for the most recent turns only
+REASONING_LOG_CHARS = 2000
+REASONING_KEYS = ("reasoning", "reasoning_details")
 
 
 def _trim_old_results(messages: list[dict]) -> list[dict]:
     tool_idx = [i for i, m in enumerate(messages) if m["role"] == "tool"]
     old = set(tool_idx[:-KEEP_FULL_TOOL_RESULTS])
+    # older thinking is dropped whole (never edited): it keeps the context bounded,
+    # while the current plan stays visible to the model
+    asst_idx = [i for i, m in enumerate(messages) if m["role"] == "assistant"]
+    old_reasoning = set(asst_idx[:-KEEP_REASONING_TURNS])
     out = []
     for i, m in enumerate(messages):
         if i in old and len(m["content"]) > TRIMMED_CHARS:
             m = {**m, "content": m["content"][:TRIMMED_CHARS] + " ...[old result trimmed; re-run the tool or call get_notebook]"}
+        elif i in old_reasoning and any(k in m for k in REASONING_KEYS):
+            m = {k: v for k, v in m.items() if k not in REASONING_KEYS}
         out.append(m)
     return out
 
@@ -54,8 +64,8 @@ def run_agent(ctx, registry: ToolRegistry, llm, max_steps: int = 50, trace_path:
         for step in range(1, max_steps + 1):
             state.step = step
             if step == max_steps - 3:
-                messages.append({"role": "user", "content": "Only 3 turns left. Verify or roll back pending repairs, "
-                                 "set a final status on every hypothesis, and call finish."})
+                messages.append({"role": "user", "content": "Only 3 turns left. Repairs that are not verified will be rolled "
+                                 "back automatically. Set a final status on every hypothesis and call finish."})
             t0 = time.time()
             try:
                 reply = llm.chat(_trim_old_results(messages), tools)
@@ -75,9 +85,14 @@ def run_agent(ctx, registry: ToolRegistry, llm, max_steps: int = 50, trace_path:
                 break
             messages.append(reply)
             calls = reply.get("tool_calls") or []
+            reasoning = reply.get("reasoning") or ""
             log({"step": step, "type": "assistant", "content": reply["content"],
+                 "reasoning": reasoning[:REASONING_LOG_CHARS],
+                 "finish_reason": getattr(llm, "last_finish_reason", None),
                  "tool_calls": [{"name": c["function"]["name"], "arguments": c["function"]["arguments"]} for c in calls],
                  "seconds": round(time.time() - t0, 1)})
+            if verbose and reasoning:
+                print(f"\n[{step}] (thinking) {reasoning[:300]}")
             if verbose and reply["content"]:
                 print(f"\n[{step}] {reply['content'][:600]}")
 
@@ -103,6 +118,11 @@ def run_agent(ctx, registry: ToolRegistry, llm, max_steps: int = 50, trace_path:
             if state.finished:
                 break
     finally:
+        # safety net: changes that never passed verification do not reach the output
+        state.auto_rolled_back = rollback_unverified(ctx)
+        if state.auto_rolled_back:
+            log({"step": state.step, "type": "auto_rollback", "detail": state.auto_rolled_back})
+            print(f"[end] rolled back unverified repairs: {state.auto_rolled_back}")
         if trace:
             trace.close()
     return messages

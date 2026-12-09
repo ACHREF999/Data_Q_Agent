@@ -12,7 +12,9 @@ Rules enforced here (not just requested in the prompt):
 """
 from __future__ import annotations
 
+import json
 import re
+from difflib import SequenceMatcher
 from typing import Literal
 
 import pandas as pd
@@ -54,7 +56,9 @@ class RepairOperation(BaseModel):
     min_majority_share: float = Field(0.6, ge=0.5, le=1.0, description="fill_from_dependency only")
     min_group_size: int = Field(3, ge=2, description="fill_from_dependency only")
     min_similarity_to_majority: float | None = Field(None, ge=0.0, le=1.0, description="fill_from_dependency only: change only typo-like values")
-    ignore_values: list[str] = Field(default_factory=list, description="exact values (not substrings), e.g. placeholders: never used as evidence nor overwritten")
+    ignore_values: list[str] = Field(default_factory=list, description="fill_from_dependency only: exact values (not substrings) "
+                                     "that never count as evidence (placeholders, known-bad values). Rows with them in lhs are skipped; "
+                                     "a cell holding one in `column` CAN receive the group majority (use where/row_ids to exclude it).")
     value: str | None = Field(None, description="set_value only")
 
     @model_validator(mode="after")
@@ -99,7 +103,7 @@ class Postcondition(BaseModel):
 class RepairPlan(BaseModel):
     hypothesis_id: str
     rationale: str = Field(description="evidence justifying the repair")
-    operations: list[RepairOperation] = Field(min_length=1, max_length=10)
+    operations: list[RepairOperation] = Field(min_length=1, max_length=20)
     postconditions: list[Postcondition] = Field(min_length=1, description="checks that must hold after the repair; must cover every repaired column")
 
     @model_validator(mode="after")
@@ -134,12 +138,14 @@ def _apply_transforms(s: pd.Series, transforms: list[Transform]) -> pd.Series:
 def _dependency_majority(work: pd.DataFrame, op: RepairOperation, mask: pd.Series) -> pd.Series:
     """New values for rows whose `column` disagrees with a clear majority of their lhs-group.
 
-    Evidence (the majority) is computed from ALL eligible rows; only rows in `mask` change.
+    Evidence (the majority) is computed from ALL rows whose lhs and column hold no ignored
+    value. Ignored values never vote, but a cell holding one in `column` (a placeholder, a
+    known-bad value) can still receive the majority. Only rows in `mask` change.
     """
     lhs, col = op.lhs, op.column
-    eligible = ~work[lhs + [col]].isin(op.ignore_values).any(axis=1)
-    sub = work.loc[eligible, lhs + [col]]
-    cnt = sub.groupby(lhs + [col], sort=False).size().rename("n").reset_index()
+    lhs_ok = ~work[lhs].isin(op.ignore_values).any(axis=1)
+    voters = work.loc[lhs_ok & ~work[col].isin(op.ignore_values), lhs + [col]]
+    cnt = voters.groupby(lhs + [col], sort=False).size().rename("n").reset_index()
     cnt["total"] = cnt.groupby(lhs)["n"].transform("sum")
     cnt["max_n"] = cnt.groupby(lhs)["n"].transform("max")
     cnt["is_top"] = cnt["n"] == cnt["max_n"]
@@ -147,10 +153,13 @@ def _dependency_majority(work: pd.DataFrame, op: RepairOperation, mask: pd.Serie
     winners = cnt[cnt["is_top"] & (cnt["n_top"] == 1) & (cnt["total"] >= op.min_group_size)
                   & (cnt["n"] / cnt["total"] >= op.min_majority_share)]
     winners = winners[lhs + [col]].rename(columns={col: "__majority"})
-    merged = sub.reset_index().merge(winners, on=lhs, how="inner").set_index("row_id")
+    candidates = work.loc[lhs_ok, lhs + [col]]
+    merged = candidates.reset_index().merge(winners, on=lhs, how="inner").set_index("row_id")
     target = merged[(merged[col] != merged["__majority"]) & merged.index.isin(mask.index[mask])]
     if op.min_similarity_to_majority is not None:
-        keep = [string_similarity(o, m) >= op.min_similarity_to_majority for o, m in zip(target[col], target["__majority"])]
+        # the similarity filter targets typos; ignored values (placeholders) are exempt
+        keep = [o in op.ignore_values or string_similarity(o, m) >= op.min_similarity_to_majority
+                for o, m in zip(target[col], target["__majority"])]
         target = target[keep]
     return target["__majority"]
 
@@ -183,6 +192,45 @@ class PreviewRepairArgs(BaseModel):
     plan: RepairPlan
 
 
+def _plan_signature(plan: RepairPlan) -> str:
+    return json.dumps(plan.model_dump(exclude={"rationale", "hypothesis_id"}), sort_keys=True, default=str)
+
+
+def _ambiguous_mappings(df: pd.DataFrame, plan: RepairPlan, changes: pd.DataFrame, max_notes: int = 8) -> list[str]:
+    """map_values entries whose target is no closer to the old value than other plausible values.
+
+    A plausible rival is a value of the column that recurs (>= 2 rows, and >= 20% as frequent as
+    the chosen target) and is at least as similar to the old value as the target is: string
+    similarity alone then cannot say which one was meant."""
+    notes = []
+    for op in plan.operations:
+        if op.kind != "map_values" or not op.mapping:
+            continue
+        counts = df[op.column].value_counts()
+        used = set(changes.loc[changes["column"] == op.column, "old"]) if not changes.empty else set()
+        for old, new in [(o, n) for o, n in op.mapping.items() if o in used and o != n][:100]:
+            floor = max(2, 0.2 * counts.get(new, 0))
+            matcher = SequenceMatcher(None, "", old)      # seq2 (old) is analysed once
+            matcher.set_seq1(new)
+            target = matcher.ratio()
+            rivals = []
+            for value, n in counts.head(2000).items():
+                if n < floor or value == new or value in op.mapping:
+                    continue
+                matcher.set_seq1(value)
+                if matcher.real_quick_ratio() >= target and matcher.quick_ratio() >= target and matcher.ratio() >= target:
+                    rivals.append(value)
+                    if len(rivals) == 3:
+                        break
+            if rivals:
+                notes.append(f"'{old}' -> '{new}' in {op.column} is ambiguous: {rivals} are at least as similar to "
+                             f"'{old}'. String similarity alone cannot decide; use evidence from other columns "
+                             f"(e.g. fill_from_dependency) or flag_for_human.")
+    if len(notes) > max_notes:
+        notes = notes[:max_notes] + [f"... and {len(notes) - max_notes} more ambiguous mappings."]
+    return notes
+
+
 def preview_repair(ctx, args: PreviewRepairArgs) -> dict:
     plan = args.plan
     state = ctx.agent_state
@@ -200,18 +248,33 @@ def preview_repair(ctx, args: PreviewRepairArgs) -> dict:
     for col, n in changes["column"].value_counts().items():
         if n > 0.2 * len(ctx.df):
             warnings.append(f"Changes {n} cells in '{col}' (>20% of rows). Make sure this is intended.")
+    same = [o.op_id for o in ctx.operations.values()
+            if o.verification and not o.verification.get("passed") and _plan_signature(o.plan) == _plan_signature(plan)]
+    if same:
+        warnings.append(f"This plan is identical to {same}, which failed verification. Unless the data changed, it "
+                        "will fail again: change the operations or the postconditions.")
+    warnings += _ambiguous_mappings(ctx.df, plan, changes)
     transitions = (changes.groupby(["column", "old", "new"]).size().sort_values(ascending=False).head(25)
                    .reset_index(name="count").to_dict(orient="records")) if not changes.empty else []
-    return {
+    out = {   # most important keys first: long results are truncated at the end
         "preview_id": pid,
         "n_cells_changed": len(changes),
         "n_rows_affected": int(changes["row_id"].nunique()) if not changes.empty else 0,
         "changes_by_column": changes["column"].value_counts().to_dict() if not changes.empty else {},
-        "top_transitions": transitions,
-        "sample_changes": changes.head(10).to_dict(orient="records"),
         "warnings": warnings,
-        "next": "If the transitions look right, call apply_repair with this preview_id.",
     }
+    if ctx.verify_repairs and not changes.empty:
+        from tools.verify import predict_verification
+        out["predicted_verification"] = predict_verification(ctx, plan, changes)
+        out["next"] = ("If the transitions look right, call apply_repair with this preview_id."
+                       if out["predicted_verification"]["would_pass"] else
+                       "Predicted to FAIL verification: fix the plan (operations, postconditions or row filters) "
+                       "and preview again, rather than applying it.")
+    else:
+        out["next"] = "If the transitions look right, call apply_repair with this preview_id."
+    out["top_transitions"] = transitions
+    out["sample_changes"] = changes.head(5).to_dict(orient="records")
+    return out
 
 
 # ---------------------------------------------------------------- apply_repair
@@ -236,8 +299,17 @@ def apply_repair(ctx, args: ApplyRepairArgs) -> dict:
     op_id = ctx.new_id("op_")
     ctx.operations[op_id] = Operation(op_id, preview.plan, ch)
     del ctx.previews[args.preview_id]
-    return {"op_id": op_id, "n_cells_changed": len(ch), "status": "applied_unverified",
-            "next": f"Call verify_repair with op_id '{op_id}'. finish is refused while repairs are unverified."}
+    if not ctx.verify_repairs:
+        return {"op_id": op_id, "n_cells_changed": len(ch), "status": "applied_unverified"}
+    # verification is automatic: computed by Python, so it cannot be skipped or forgotten
+    from tools.verify import reverify_failed, run_verification
+    verification = run_verification(ctx, op_id)
+    out = {"op_id": op_id, "n_cells_changed": len(ch), "status": ctx.operations[op_id].status}
+    rechecked = reverify_failed(ctx, exclude=op_id)   # a corrective repair may have fixed an earlier failure
+    if rechecked:
+        out["earlier_failed_repairs_rechecked"] = rechecked
+    out["verification"] = verification
+    return out
 
 
 # ---------------------------------------------------------------- rollback_repair
@@ -261,3 +333,18 @@ def rollback_repair(ctx, args: RollbackRepairArgs) -> dict:
     op.status = "rolled_back"
     ctx.data_version += 1
     return {"op_id": args.op_id, "status": "rolled_back", "n_cells_restored": len(ch)}
+
+
+# ---------------------------------------------------------------- end-of-session safety net
+def rollback_unverified(ctx) -> list[dict]:
+    """Undo every operation that is not verified (newest first). Called by the harness
+    when a session ends, so unverified changes never reach the output."""
+    undone = []
+    for op in reversed(list(ctx.operations.values())):
+        if op.status in ("applied_unverified", "verification_failed"):
+            try:
+                res = rollback_repair(ctx, RollbackRepairArgs(op_id=op.op_id))
+                undone.append({"op_id": op.op_id, "hypothesis_id": op.plan.hypothesis_id, "n_cells_restored": res["n_cells_restored"]})
+            except ToolError as e:
+                undone.append({"op_id": op.op_id, "error": str(e)})
+    return undone

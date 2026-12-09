@@ -41,6 +41,8 @@ class ToolContext:
     operations: dict[str, Operation] = field(default_factory=dict)
     data_version: int = 0
     agent_state: Any = None   # set by the agent; None when tools are used by a script
+    verify_repairs: bool = True   # preview predicts / apply runs verification (the fixed baseline turns it off)
+    cache: dict = field(default_factory=dict)   # per-session computations, e.g. reference dependencies
     _counter: int = 0
 
     @classmethod

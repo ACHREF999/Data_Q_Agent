@@ -19,7 +19,9 @@ PROMPT = """You are a data-cleaning system. Below is a profile of a tabular data
 Propose repairs as JSON: {{"operations": [ ... ]}} where each operation follows this schema:
 {schema}
 
-Only propose repairs you are confident about. Do not fill missing values with guesses.
+Only propose repairs you are confident about. Never guess: do not fix a value, or fill a missing one, unless you
+can say what the correct value is and why. A clear majority among rows that must agree (a dependency) is evidence,
+not a guess.
 Respond with the JSON object only.
 
 PROFILE:

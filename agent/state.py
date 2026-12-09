@@ -38,6 +38,7 @@ class AgentState:
     final_summary: str | None = None
     step: int = 0
     stop_reason: str | None = None   # set when the run ended abnormally
+    auto_rolled_back: list = field(default_factory=list)   # unverified repairs undone at the end
 
     def to_dict(self) -> dict:
         return {
@@ -47,4 +48,5 @@ class AgentState:
             "final_summary": self.final_summary,
             "steps_used": self.step,
             "stop_reason": self.stop_reason,
+            "auto_rolled_back": self.auto_rolled_back,
         }
