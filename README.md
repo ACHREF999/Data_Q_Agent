@@ -128,6 +128,6 @@ docs/               CODE_GUIDE.md (detailed walkthrough), BUILD_BOOK*.md (design
 ```
 
 
-For more detail, see [docs/CODE_GUIDE.md](docs/CODE_GUIDE.md), which follows one run step by step and explains each design choice. For the class presentation, checkout [docs/CODE_GUIDE.md](https://canva.link/6x327mlb4zlhoj6).
+For more detail, see [docs/CODE_GUIDE.md](docs/CODE_GUIDE.md), which follows one run step by step and explains each design choice. For the class presentation, checkout [DATA_Q_AGENT_SLIDES](https://canva.link/6x327mlb4zlhoj6).
 
 GG!
