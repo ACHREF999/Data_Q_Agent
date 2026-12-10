@@ -1,0 +1,31 @@
+<section id="limits" class="dark">
+<div class="head">
+<p class="eyebrow">LIMITATIONS AND NEXT STEPS</p>
+<h2>Where it stops, and what comes next</h2>
+</div>
+<div class="cols">
+<div class="col">
+<h3>Limitations</h3>
+<ul>
+<li>Low recall: precision comes first, by design.</li>
+<li>Model-bound: one tool call per turn, loops.</li>
+<li>A 60-turn budget caps the investigation.</li>
+<li>One run per dataset; runs vary (0.70 to 0.88).</li>
+<li>Thresholds were set on development data.</li>
+<li>Without strong relationships, verification is weak (soccer).</li>
+</ul>
+</div>
+<div class="col">
+<h3>Next steps</h3>
+<ol>
+<li>Freeze the code, then run the one-shot baseline and the held-out datasets once.</li>
+<li>A stronger model with parallel tool calls.</li>
+<li>Several runs per dataset: mean and spread.</li>
+<li>The benchmark’s rules as optional hints.</li>
+</ol>
+</div>
+</div>
+<div class="spacer"></div>
+<h3 style="color:#6FD8C7">Thank you. Questions?</h3>
+<aside>The agent is precise but not yet thorough: recall is low, partly by design, partly because the free model makes one tool call per turn and sometimes loops, and 60 turns go fast. Single runs vary a lot: hospital went from 0.70 to 0.88 between two runs. Our thresholds were tuned on development data, and verification is weak where the data has no strong relationships. Next: freeze the code and run the one-shot baseline and the held-out datasets once, then try a stronger model and several runs per dataset. Thank you.</aside>
+</section>

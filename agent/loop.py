@@ -6,6 +6,7 @@ investigate, when to repair, when to flag, and when to stop.
 
 The loop only adds:
   * a turn budget (with a warning near the end),
+  * a nudge when the same investigation tool is called many times in a row,
   * trimming of old tool outputs and old reasoning so the context stays bounded
     (the agent can call get_notebook to recover its state),
   * a full trace on disk for analysis and the report.
@@ -26,6 +27,18 @@ TRIMMED_CHARS = 400
 KEEP_REASONING_TURNS = 3       # the model's thinking is sent back for the most recent turns only
 REASONING_LOG_CHARS = 2000
 REASONING_KEYS = ("reasoning", "reasoning_details")
+# a model unsure what to do next tends to repeat the same lookup; after this many identical
+# investigation calls in a row the loop asks it to take stock (it decides what to do, not the loop)
+LOOP_NUDGE_AFTER = 5
+INVESTIGATION_TOOLS = {"profile_dataset", "profile_column", "get_distinct_values", "query_rows", "group_summary",
+                       "find_dependencies", "check_dependency", "find_similar_values"}
+
+
+def _loop_nudge(name: str, n: int) -> str:
+    return (f"You have called {name} {n} times in a row. Pause and take stock: what have these calls established? "
+            "Then act on it: record or update a hypothesis, preview a repair, flag the issue for a human "
+            "(flag_for_human accepts row filters), or move on to another question. If you are checking groups "
+            "one by one, group_summary answers that in one call.")
 
 
 def _trim_old_results(messages: list[dict]) -> list[dict]:
@@ -54,6 +67,7 @@ def run_agent(ctx, registry: ToolRegistry, llm, max_steps: int = 50, trace_path:
     tools = registry.schemas()
     trace = open(trace_path, "w", encoding="utf-8") if trace_path else None
     idle_turns = 0
+    streak_name, streak, nudged_at = None, 0, 0
 
     def log(record: dict) -> None:
         if trace:
@@ -115,8 +129,18 @@ def run_agent(ctx, registry: ToolRegistry, llm, max_steps: int = 50, trace_path:
                 if verbose:
                     flag = "ERROR " if "error" in result else ""
                     print(f"    -> {name}({args[:160]}) {flag}{content[:160]}")
+                if name == streak_name:
+                    streak += 1
+                else:
+                    streak_name, streak, nudged_at = name, 1, 0
             if state.finished:
                 break
+            if streak_name in INVESTIGATION_TOOLS and streak >= LOOP_NUDGE_AFTER and streak - nudged_at >= LOOP_NUDGE_AFTER:
+                nudged_at = streak
+                messages.append({"role": "user", "content": _loop_nudge(streak_name, streak)})
+                log({"step": step, "type": "loop_nudge", "tool": streak_name, "repeats": streak})
+                if verbose:
+                    print(f"    [nudge] {streak_name} x{streak} in a row")
     finally:
         # safety net: changes that never passed verification do not reach the output
         state.auto_rolled_back = rollback_unverified(ctx)

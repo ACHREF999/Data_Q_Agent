@@ -18,7 +18,7 @@ from pydantic import BaseModel, ValidationError
 
 from tools.common import ToolError
 
-MAX_RESULT_CHARS = 6000
+MAX_RESULT_CHARS = 9000
 
 
 @dataclass

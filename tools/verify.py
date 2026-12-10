@@ -8,6 +8,9 @@ The verdict is computed by Python, not by the LLM:
   4. collateral check: strong relationships discovered in the ORIGINAL data must not
      get clearly worse. The agent writes its own postconditions, so they tend to
      restate what the repair does; this check is one the agent does not choose.
+  5. format check: a repair must not rewrite most of a format that is common in a
+     column (e.g. all 4-digit zip codes -> 5 digits). Errors are rare; a format many
+     rows share is a convention of this data, even if another one looks more standard.
 
 The same checks are run at preview time ("predicted verification"), so a plan
 that would fail can be fixed before it is applied.
@@ -19,7 +22,7 @@ import re
 import pandas as pd
 from pydantic import BaseModel
 
-from tools.common import ToolError
+from tools.common import ToolError, value_shape
 from tools.repair import Postcondition
 
 
@@ -29,6 +32,11 @@ MAX_EXAMPLES = 5
 REFERENCE_MIN_CONFIDENCE = 0.95   # only strong dependencies of the original data are used as reference
 COLLATERAL_MAX_SHARE = 0.2        # a relationship may get worse by at most 20% of the cells changed in its columns...
 COLLATERAL_MIN_ROWS = 2           # ...and always by 2 rows (a row with two errors can legitimately do that)
+
+# format check
+FORMAT_MIN_SHARE = 0.05           # a format (value shape) used by >= 5% of a column's values is a convention...
+FORMAT_MAX_REWRITE = 0.5          # ...and one repair may not rewrite half or more of its values...
+FORMAT_MIN_CELLS = 20             # ...(ignoring rewrites of fewer than 20 cells)
 
 
 def count_violations(df: pd.DataFrame, pc: Postcondition, scope_rows: pd.Index) -> tuple[int, int, list]:
@@ -140,6 +148,57 @@ def collateral_check(ctx, plan, changes: pd.DataFrame, before: pd.DataFrame, aft
     return out[:8]
 
 
+# ---------------------------------------------------------------- format check
+def _shape_counts(ctx, column: str) -> pd.Series:
+    """Value-shape counts of a column in the ORIGINAL data (empty cells left out), cached."""
+    cache = ctx.cache.setdefault("shape_counts", {})
+    if column not in cache:
+        s = ctx.original[column]
+        cache[column] = s[s != ""].map(value_shape).value_counts()
+    return cache[column]
+
+
+def format_check(ctx, plan, changes: pd.DataFrame) -> list[dict]:
+    """Common formats that this repair rewrites wholesale; passed=False for each.
+
+    Columns repaired only by fill_from_dependency are exempt (the group majority is the
+    evidence there, and the collateral check covers it), and so are empty cells and the
+    plan's declared placeholders (ignore_values)."""
+    if changes.empty:
+        return []
+    kinds: dict[str, set] = {}
+    placeholders = {""}
+    for op in plan.operations:
+        kinds.setdefault(op.column, set()).add(op.kind)
+        placeholders |= set(op.ignore_values)
+    out = []
+    for col, g in changes.groupby("column"):
+        if kinds.get(col) == {"fill_from_dependency"}:
+            continue
+        g = g[~g["old"].isin(placeholders)]
+        old_shape, new_shape = g["old"].map(value_shape), g["new"].map(value_shape)
+        rewritten = g[old_shape != new_shape]
+        if rewritten.empty:
+            continue
+        counts = _shape_counts(ctx, col)
+        n_column = int(counts.sum())
+        for shape, grp in rewritten.groupby(old_shape[old_shape != new_shape]):
+            n_shape, n = int(counts.get(shape, 0)), len(grp)
+            if n >= FORMAT_MIN_CELLS and n_shape >= FORMAT_MIN_SHARE * n_column and n >= FORMAT_MAX_REWRITE * n_shape:
+                ex = grp.iloc[0]
+                out.append({"column": col, "format": shape, "values_with_this_format": n_shape,
+                            "share_of_column": round(n_shape / max(n_column, 1), 3),
+                            "rewritten_by_this_repair": n, "example": f"{ex['old']!r} -> {ex['new']!r}",
+                            "passed": False})
+    return out
+
+
+FORMAT_HELP = ("format_check failed: this repair rewrites most values of a format that is common in the column "
+               "(see share_of_column). Errors are rare; a format shared by many rows is a convention of THIS data, "
+               "even if another format looks more standard to you. Repair only rare variants; do not 'standardize' "
+               "a common format.")
+
+
 # ---------------------------------------------------------------- shared evaluation
 def _with_changes(df: pd.DataFrame, changes: pd.DataFrame, column: str) -> pd.DataFrame:
     """Copy of df with the change log applied (column='new') or reverted (column='old')."""
@@ -150,7 +209,8 @@ def _with_changes(df: pd.DataFrame, changes: pd.DataFrame, column: str) -> pd.Da
 
 
 def evaluate_checks(ctx, plan, changes: pd.DataFrame, before: pd.DataFrame, after: pd.DataFrame):
-    """Postconditions (before vs after) and the collateral check. Returns (results, collateral, ok)."""
+    """Postconditions (before vs after), collateral and format checks.
+    Returns (results, collateral, formats, ok)."""
     scope = pd.Index(changes["row_id"].unique())
     results = []
     for pc in plan.postconditions:
@@ -164,8 +224,9 @@ def evaluate_checks(ctx, plan, changes: pd.DataFrame, before: pd.DataFrame, afte
             r["violating_examples_after"] = examples
         results.append(r)
     collateral = collateral_check(ctx, plan, changes, before, after)
-    ok = all(r["passed"] for r in results) and all(c["passed"] for c in collateral)
-    return results, collateral, ok
+    formats = format_check(ctx, plan, changes)
+    ok = all(r["passed"] for r in results) and all(c["passed"] for c in collateral) and not formats
+    return results, collateral, formats, ok
 
 
 COLLATERAL_HELP = ("collateral_check failed: this repair made another strong relationship in the data clearly worse "
@@ -175,7 +236,7 @@ COLLATERAL_HELP = ("collateral_check failed: this repair made another strong rel
 
 def predict_verification(ctx, plan, changes: pd.DataFrame) -> dict:
     """What apply_repair's verification would say, computed without changing anything."""
-    results, collateral, ok = evaluate_checks(ctx, plan, changes, ctx.df, _with_changes(ctx.df, changes, "new"))
+    results, collateral, formats, ok = evaluate_checks(ctx, plan, changes, ctx.df, _with_changes(ctx.df, changes, "new"))
     out = {"would_pass": ok}
     failing = [r for r in results if not r["passed"]]
     if failing:
@@ -184,6 +245,9 @@ def predict_verification(ctx, plan, changes: pd.DataFrame) -> dict:
     if bad:
         out["failing_collateral_check"] = bad
         out["collateral_help"] = COLLATERAL_HELP
+    if formats:
+        out["failing_format_check"] = formats
+        out["format_help"] = FORMAT_HELP
     return out
 
 
@@ -209,14 +273,16 @@ def run_verification(ctx, op_id: str) -> dict:
     unexplained = changed_cells - explained
 
     # 3 + 4. postconditions and collateral check, before vs after this operation
-    results, collateral, checks_ok = evaluate_checks(ctx, op.plan, ch, _with_changes(ctx.df, ch, "old"), ctx.df)
+    results, collateral, formats, checks_ok = evaluate_checks(ctx, op.plan, ch, _with_changes(ctx.df, ch, "old"), ctx.df)
 
     passed = present == len(ch) and not unexplained and checks_ok
     op.status = "verified" if passed else "verification_failed"
-    op.verification = {"passed": passed, "postconditions": results, "collateral_check": collateral}
+    op.verification = {"passed": passed, "postconditions": results, "collateral_check": collateral,
+                       "format_check": formats}
     out = {"passed": passed, "changes_present": f"{present}/{len(ch)}",
            "unexplained_changes_in_table": len(unexplained), "postconditions": results,
-           "collateral_check": collateral or "passed: no strong relationship in the data got worse"}
+           "collateral_check": collateral or "passed: no strong relationship in the data got worse",
+           "format_check": formats or "passed: no common format was rewritten"}
     if not passed:
         out["next"] = ("Verification FAILED. If the data is still wrong, apply a corrective repair (failed repairs "
                        "are re-checked automatically after every new repair); if the plan or its postconditions "
@@ -224,6 +290,8 @@ def run_verification(ctx, op_id: str) -> dict:
                        "Repairs that are not verified when the session ends are rolled back automatically.")
         if any(not c["passed"] for c in collateral):
             out["collateral_help"] = COLLATERAL_HELP
+        if formats:
+            out["format_help"] = FORMAT_HELP
     else:
         if any(r["vacuous"] for r in results):
             out["note"] = "Some postconditions already held before the repair, so they do not demonstrate an improvement."
@@ -247,7 +315,8 @@ def reverify_failed(ctx, exclude: str) -> list[dict]:
             out.append({"op_id": op.op_id, "passed": res["passed"]} if res["passed"] else
                        {"op_id": op.op_id, "passed": False,
                         "still_failing": [r["check"] for r in res["postconditions"] if not r["passed"]] +
-                                         [c["relationship"] for c in op.verification["collateral_check"] if not c["passed"]]})
+                                         [c["relationship"] for c in op.verification["collateral_check"] if not c["passed"]] +
+                                         [f"format {f['format']} in {f['column']}" for f in op.verification["format_check"]]})
     return out
 
 

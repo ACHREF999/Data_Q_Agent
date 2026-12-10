@@ -1,0 +1,23 @@
+<section id="verification" class="dark">
+<div class="head">
+<p class="eyebrow">THE SAFETY NET</p>
+<h2>Python verifies every repair, not the LLM</h2>
+</div>
+<div class="cols">
+<div class="checks">
+<div class="check"><p class="cnum">1</p><p style="flex:1">Every logged change is really in the data.</p></div>
+<div class="check"><p class="cnum">2</p><p style="flex:1">No unexplained change anywhere in the table.</p></div>
+<div class="check"><p class="cnum">3</p><p style="flex:1">The agent’s own postconditions hold: violations before vs after.</p></div>
+<div class="check"><p class="cnum">4</p><p style="flex:1">Collateral: strong relationships of the original data must not get clearly worse.</p></div>
+<div class="check"><p class="cnum">5</p><p style="flex:1">Format: a format shared by many rows must not be rewritten.</p></div>
+<div class="rule"></div>
+<p class="strong">Not verified when the session ends? Rolled back automatically.</p>
+</div>
+<div class="col" style="gap:24px">
+<p class="k">CAUGHT IN REAL RUNS</p>
+<div class="ncard"><h3>A wrong dependency</h3><p>Stateavg filled from Condition + MeasureCode passed the agent’s own check. Collateral check: Stateavg → State went from 22 to 44 inconsistent rows. Blocked.</p></div>
+<div class="ncard"><h3>World knowledge over data</h3><p>“US zip codes have 5 digits”, but this data keeps 4 digits in 15% of rows. Before the format check: 1,513 correct cells damaged. After: 0.</p></div>
+</div>
+</div>
+<aside>This is the heart of the project. Five checks, all computed by Python. The first two make sure the log matches the data. The third uses the agent’s own postconditions. But the agent writes its own exam, so checks four and five are ones it does not choose. Example one: a repair passed the agent’s own check but broke a strong relationship in the data; the collateral check blocked it. Example two: the model “knew” that US zip codes have five digits and padded them, but this dataset keeps four digits; the format check blocked it, and damage on that dataset went from 1,513 cells to zero. Anything not verified at the end is rolled back.</aside>
+</section>

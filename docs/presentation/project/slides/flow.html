@@ -1,0 +1,18 @@
+<section id="flow" class="alt">
+<div class="head">
+<p class="eyebrow">CODE FLOW</p>
+<h2>How one repair moves through the code</h2>
+</div>
+<div class="steps">
+<div class="step stage" style="--i:0"><p class="num">1</p><h3>Investigate</h3><p class="small">Summaries over all rows: profiles, dependencies, group summaries.</p></div>
+<div class="step stage" style="--i:1"><p class="num">2</p><h3>Hypothesis</h3><p class="small">State a suspicion and its evidence. No repair without one.</p></div>
+<div class="step stage" style="--i:2"><p class="num">3</p><h3>Preview</h3><p class="small">A typed plan becomes cell changes, plus a predicted verdict.</p></div>
+<div class="step stage" style="--i:3"><p class="num">4</p><h3>Apply</h3><p class="small">Applied, then verified automatically by Python.</p></div>
+<div class="step stage" style="--i:4"><p class="num">5</p><h3>Keep or undo</h3><p class="small">Verified changes stay. Anything else is rolled back.</p></div>
+</div>
+<div class="example stage" style="--i:5">
+<p class="k">EXAMPLE · HOSPITAL DATASET</p>
+<p>State holds 954 × al, 20 × ak, 16 × xl, 10 × ax → hypothesis: “xl and ax are corrupted al” → fill State from the majority of its ProviderNumber group → 25 changes, predicted to pass → verified → 25 / 25 correct, 0 damaged. One row has no clear majority, so it is left alone.</p>
+</div>
+<aside>Here is the life of one repair. The agent investigates with summaries computed over all rows. It records a hypothesis with its evidence; the code refuses any repair without one. It then writes a typed plan, and the preview shows exactly which cells would change and whether verification is predicted to pass. Applying it triggers verification automatically. Verified changes stay; anything else is rolled back. In the hospital example, 25 State values are repaired from the majority of their hospital, all correct, and one row is left alone because its group has no clear majority.</aside>
+</section>

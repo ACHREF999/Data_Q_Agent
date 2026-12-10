@@ -1,0 +1,25 @@
+<section id="results">
+<div class="head">
+<p class="eyebrow">RESULTS</p>
+<h2>Agent vs rule-based pipeline</h2>
+</div>
+<div class="cols" style="align-items:flex-start">
+<div class="callout stage" style="--i:0">
+<p class="big">0 vs 70</p>
+<p class="callout-t">damaged correct cells on hospital, at the same F1 as the rule-based pipeline (0.879).</p>
+<p class="small">Precision 1.0: every change the agent made was correct.</p>
+</div>
+<div class="col stage" style="--i:1; gap:28px">
+<table class="res">
+<tr><th style="width:24%">Dataset</th><th style="width:15%">Agent F1</th><th style="width:27%">Agent damaged</th><th style="width:15%">Rules F1</th><th>Rules damaged</th></tr>
+<tr class="win"><td>hospital</td><td>0.879</td><td>0</td><td>0.879</td><td>70</td></tr>
+<tr><td>tax</td><td>0.037</td><td>0 (+80 flagged)</td><td>0.224</td><td>27</td></tr>
+<tr class="bad"><td>soccer *</td><td>0.268</td><td>2,723</td><td>0.393</td><td>90</td></tr>
+<tr><td>flights</td><td>0.000</td><td>0</td><td>0.339</td><td>199</td></tr>
+</table>
+<p class="small">Repair F1 and damaged correct cells on the development datasets: one run each, free model (Nemotron 3 Ultra), 60-request cap. * Soccer ran before the latest safeguards. Tax: the 80 rows flagged for a human are all real errors.</p>
+<p class="small">Still to run once the code is frozen: the one-shot LLM baseline, and the held-out datasets beers and rayyan. [results]</p>
+</div>
+</div>
+<aside>On hospital the agent matches the rule-based pipeline’s F1 of 0.879, but damages zero correct cells instead of 70, and every change it made was correct. On tax it changed little, damaged nothing, and flagged 80 rows for a human, all of them real errors. Soccer is the honest failure: that run came before our latest safeguards and damaged many correct cells; I will come back to why. Flights: the agent ran out of turns before repairing anything. These are development datasets and single runs; the one-shot baseline and the two held-out datasets run once the code is frozen.</aside>
+</section>

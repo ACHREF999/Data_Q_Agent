@@ -112,7 +112,7 @@ def find_dependencies(ctx, args: FindDependenciesArgs) -> dict:
 
 
 # ---------------------------------------------------------------- check_dependency
-RESULT_BUDGET = 5000   # chars; the registry truncates results above 6000
+RESULT_BUDGET = 8000   # chars; the registry truncates results above 9000
 
 
 class CheckDependencyArgs(BaseModel):
@@ -200,7 +200,9 @@ def check_dependency(ctx, args: CheckDependencyArgs) -> dict:
         limit = limit // 2 if limit > 2 else limit - 1
     return {
         "results": results,
-        "hint": "Similar minority values look like typos of the majority. Dissimilar ones may mean the error is in "
-                "the lhs column, or the dependency is not real. ignored_cells_in_groups_with_clear_majority counts "
-                "cells (e.g. placeholders) that fill_from_dependency could fill from the group majority.",
+        "hint": "Minority values SIMILAR to the majority look like typos: evidence for repairing them. Minority "
+                "values UNLIKE the majority are NOT evidence of an error, especially in large blocks: they usually "
+                "mean the group legitimately has several values (the dependency is not real) or that the error is "
+                "in the lhs column. ignored_cells_in_groups_with_clear_majority counts cells (e.g. placeholders) "
+                "that fill_from_dependency could fill from the group majority.",
     }

@@ -6,7 +6,8 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from agent.state import HumanFlag, Hypothesis
-from tools.common import ToolError
+from tools.common import ToolError, require_columns
+from tools.conditions import RowCondition, build_mask
 
 
 class RecordHypothesisArgs(BaseModel):
@@ -42,19 +43,33 @@ def update_hypothesis(ctx, args: UpdateHypothesisArgs) -> dict:
     return {"hypothesis_id": h.id, "status": h.status}
 
 
+MAX_FLAGGED_ROWS = 2000
+
+
 class FlagForHumanArgs(BaseModel):
     description: str = Field(description="What the issue is.")
     columns: list[str]
-    row_ids: list[str] = Field(default_factory=list, max_length=200, description="Affected rows (if known).")
+    conditions: list[RowCondition] = Field(default_factory=list, description="Select the affected rows with filters "
+                                           "(AND-combined), e.g. column Score, op regex, value 'x'. No need to "
+                                           "look the rows up first.")
+    row_ids: list[str] = Field(default_factory=list, max_length=200, description="And/or explicit affected rows.")
     reason: str = Field(description="Why it cannot be repaired automatically.")
     hypothesis_id: str | None = None
 
 
 def flag_for_human(ctx, args: FlagForHumanArgs) -> dict:
     state = ctx.agent_state
+    require_columns(ctx.df, args.columns)
+    rows = [str(r) for r in args.row_ids]
+    if args.conditions:
+        mask = build_mask(ctx.df, args.conditions, None)
+        seen = set(rows)
+        rows += [str(r) for r in ctx.df.index[mask] if str(r) not in seen]
+    if len(rows) > MAX_FLAGGED_ROWS:
+        raise ToolError(f"{len(rows)} rows selected; a flag covers at most {MAX_FLAGGED_ROWS}. Narrow the filters.")
     fid = f"F{len(state.flags) + 1}"
-    state.flags.append(HumanFlag(fid, args.description, args.columns, [str(r) for r in args.row_ids], args.reason, args.hypothesis_id))
-    return {"flag_id": fid}
+    state.flags.append(HumanFlag(fid, args.description, args.columns, rows, args.reason, args.hypothesis_id))
+    return {"flag_id": fid, "n_rows_flagged": len(rows)}
 
 
 class GetNotebookArgs(BaseModel):

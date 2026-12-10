@@ -5,6 +5,8 @@
 Ground truth is never used here: each case asserts what the harness must SAY
 about a repair (verified, failed, warned), computed from the dirty data alone.
 """
+import json
+
 from agent.state import AgentState
 from tools import build_registry
 from tools.context import ToolContext
@@ -107,12 +109,79 @@ def test_identical_failed_plan_warning():
     print("ok  repeating a plan that already failed is flagged")
 
 
+def regex_fix(column, pattern, replacement):
+    return {"kind": "transform", "column": column,
+            "transforms": [{"op": "regex_replace", "pattern": pattern, "replacement": replacement}]}
+
+
+def test_format_check_blocks_standardizing_a_convention():
+    # Real run: the agent padded every 4-digit zip code to 5 digits ("US zips have 5 digits"). The data's
+    # convention is 4 digits for those rows (15% of the column): 1,514 correct cells damaged.
+    ctx, h = session("tax")
+    p = REG.call("preview_repair", ctx, plan=plan(h, [regex_fix("zip", r"^(\d{4})$", r"0\1")],
+                                                  [{"kind": "matches_regex", "column": "zip", "regex": r"\d{5}"}]))
+    pred = p["predicted_verification"]
+    assert not pred["would_pass"] and pred["failing_format_check"][0]["format"] == "9999", pred
+    assert REG.call("apply_repair", ctx, preview_id=p["preview_id"])["status"] == "verification_failed"
+    print("ok  format check blocks rewriting a common format (4-digit zips)")
+
+
+def test_format_check_allows_rare_variants():
+    # Doubled quotes in names (Jun''ichi) are a rare variant: fixing them must not trip the format check.
+    ctx, h = session("tax")
+    p = REG.call("preview_repair", ctx, plan=plan(
+        h, [regex_fix("fname", "''", "'"), regex_fix("lname", "''", "'")],
+        [{"kind": "values_absent", "column": c, "values": ["x"]} for c in ("fname", "lname")]))
+    assert p["n_cells_changed"] > 20 and "failing_format_check" not in p["predicted_verification"], p
+    print(f"ok  format check allows fixing a rare variant ({p['n_cells_changed']} cells)")
+
+
+def test_majority_threshold_cannot_be_lowered():
+    ctx, h = session("soccer")
+    res = REG.execute("preview_repair", {"plan": plan(h, [fill("city", ["team", "season"], min_majority_share=0.5)],
+                                                      [holds(["team", "season"], "city")])}, ctx)
+    assert "error" in res and "0.6" in json.dumps(res), res
+    print("ok  min_majority_share below the 0.6 default is refused")
+
+
+def test_large_dissimilar_block_warning():
+    # Real run: city/stadium/manager filled from team+season overwrote large blocks of legitimate values.
+    ctx, h = session("soccer")
+    p = REG.call("preview_repair", ctx, plan=plan(h, [fill("stadium", ["team", "season"])],
+                                                  [holds(["team", "season"], "stadium", max_violations=100)]))
+    assert any("large blocks" in w for w in p["warnings"]), p["warnings"]
+    ctx, h = session("hospital")   # typo repairs: small, similar minorities -> no such warning
+    p = REG.call("preview_repair", ctx, plan=plan(h, [fill("City", ["ProviderNumber"])],
+                                                  [holds(["ProviderNumber"], "City", max_violations=5)]))
+    assert not any("large blocks" in w for w in p["warnings"]), p["warnings"]
+    print("ok  large blocks of dissimilar values are warned about; typo repairs are not")
+
+
+def test_group_summary_and_flag_filters():
+    ctx, h = session("tax")
+    g = REG.call("group_summary", ctx, group_by=["state"], column="zip", summarize="shapes",
+                 conditions=[{"column": "zip", "op": "regex", "value": r"^\d{4}$"}], limit=60)
+    states = {x["group"]["state"] for x in g["groups"]}
+    assert {"MA", "CT"} <= states and g["rows_matched"] == 1530, g
+    ctx, h = session("hospital")
+    f = REG.call("flag_for_human", ctx, description="d", columns=["Score"], reason="r",
+                 conditions=[{"column": "Score", "op": "regex", "value": "x"}])
+    assert f["n_rows_flagged"] == 23 and len(ctx.agent_state.flags[0].row_ids) == 23, f
+    print(f"ok  group_summary answers a per-group question in one call ({len(states)} states); "
+          "flag_for_human selects rows by filter")
+
+
 def main():
     test_collateral_blocks_wrong_dependency()
     test_corrective_repair_rechecks_earlier_failure()
     test_good_repairs_pass_collateral()
     test_ambiguous_mapping_warning()
     test_identical_failed_plan_warning()
+    test_format_check_blocks_standardizing_a_convention()
+    test_format_check_allows_rare_variants()
+    test_majority_threshold_cannot_be_lowered()
+    test_large_dissimilar_block_warning()
+    test_group_summary_and_flag_filters()
     print("verification checks OK")
 
 

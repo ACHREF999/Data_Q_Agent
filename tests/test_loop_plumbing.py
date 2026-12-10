@@ -63,5 +63,27 @@ def main():
     print("loop plumbing OK:", len(res), "tool calls; clamped args; auto-verify; refused finish; failed repair rolled back at end")
 
 
+class RepeatingLLM:
+    """Calls the same lookup over and over, like the real model when unsure."""
+
+    def __init__(self):
+        self.turn = 0
+
+    def chat(self, messages, tools):
+        self.turn += 1
+        return {"role": "assistant", "content": "",
+                "tool_calls": [call(self.turn, "query_rows", conditions=[], limit=1)]}
+
+
+def test_loop_nudge():
+    ctx = ToolContext.from_dataframe(load_table("data/dirty/hospital.csv", "index"))
+    ctx.agent_state = AgentState()
+    msgs = run_agent(ctx, build_registry(), RepeatingLLM(), max_steps=12, verbose=False)
+    nudges = [m for m in msgs if m["role"] == "user" and "times in a row" in m["content"]]
+    assert len(nudges) == 2 and "5 times" in nudges[0]["content"] and "10 times" in nudges[1]["content"], nudges
+    print("loop nudge OK: after 5 and 10 identical lookups in a row")
+
+
 if __name__ == "__main__":
     main()
+    test_loop_nudge()

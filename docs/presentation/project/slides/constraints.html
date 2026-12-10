@@ -1,0 +1,15 @@
+<section id="constraints" class="alt">
+<div class="head">
+<p class="eyebrow">DESIGN</p>
+<h2>The constraints we set ourselves</h2>
+</div>
+<div class="grid3">
+<div class="card stage" style="--i:0"><p class="k">01</p><h3>The LLM decides, Python computes</h3><p>LLMs count badly but choose well; Python is exact.</p></div>
+<div class="card stage" style="--i:1"><p class="k">02</p><h3>No generated code is executed</h3><p>Repairs are typed plans: validated, logged, undoable.</p></div>
+<div class="card stage" style="--i:2"><p class="k">03</p><h3>No hardcoding</h3><p>No dataset names, columns or cleaning recipes in the code.</p></div>
+<div class="card stage" style="--i:3"><p class="k">04</p><h3>The ground truth stays hidden</h3><p>Clean data is loaded only after the run, for scoring.</p></div>
+<div class="card stage" style="--i:4"><p class="k">05</p><h3>Never damage correct data</h3><p>When evidence is ambiguous: abstain, or flag for a human.</p></div>
+<div class="card stage" style="--i:5"><p class="k">06</p><h3>A hard budget</h3><p>60 turns and 60 LLM requests per run, retries included.</p></div>
+</div>
+<aside>Six rules shaped everything. The model never touches the data: it calls tools, and Python does the work. It never writes code: a repair is a small typed plan that we can validate, log and undo. Nothing in the code knows which dataset it is cleaning, and the correct answers are only loaded after the run, for scoring. When in doubt the agent must abstain, because damaging a correct value is the worst outcome. And every run has a hard budget of 60 requests.</aside>
+</section>

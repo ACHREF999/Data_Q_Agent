@@ -1,0 +1,13 @@
+<section id="findings" class="accent">
+<div class="head">
+<p class="eyebrow">FINDINGS</p>
+<h2>What we learned</h2>
+</div>
+<div class="grid2">
+<div class="acard stage" style="--i:0"><h3>Verification is only as strong as the evidence in the data</h3><p>Hospital has strong relationships to check against: precision 1.0. Soccer has none around the repaired columns: the agent was confidently wrong.</p></div>
+<div class="acard stage" style="--i:1"><h3>“The check improved” is not “the repair was safe”</h3><p>On soccer, one repair cut its own violations from 15 to 3 groups, yet would have damaged 704 correct cells. So verification stays strict.</p></div>
+<div class="acard stage" style="--i:2"><h3>The model trusts world knowledge over the data</h3><p>Its reasoning said “US zip codes have 5 digits”. Conventions of the data need a check of their own: the format check.</p></div>
+<div class="acard stage" style="--i:3"><h3>Structure beats prompting</h3><p>Batched tools, group summaries and loop nudges changed the agent’s behaviour. Rewording the prompt barely did.</p></div>
+</div>
+<aside>Four lessons. First, verification is only as strong as the independent evidence in the data: where strong relationships exist, the agent is precise; where they don’t, it can be confidently wrong. Second, a repair that improves its own check is not necessarily safe: one soccer repair looked better by its own measure and would have damaged 704 correct cells. Third, the model brings outside knowledge that can contradict the data, so the data’s own conventions need protecting. Fourth, changing the tools changed behaviour far more than changing the prompt.</aside>
+</section>

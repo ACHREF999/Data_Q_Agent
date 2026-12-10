@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 
 from tools.common import require_columns, value_shape
 
-RESULT_BUDGET = 5500   # chars; the registry truncates results above 6000
+RESULT_BUDGET = 8500   # chars; the registry truncates results above 9000
 
 
 def _is_number(v: str) -> bool:

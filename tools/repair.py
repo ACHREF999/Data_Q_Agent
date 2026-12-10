@@ -53,8 +53,10 @@ class RepairOperation(BaseModel):
     mapping: dict[str, str] | None = None
     transforms: list[Transform] | None = None
     lhs: list[str] | None = Field(None, description="fill_from_dependency only")
-    min_majority_share: float = Field(0.6, ge=0.5, le=1.0, description="fill_from_dependency only")
-    min_group_size: int = Field(3, ge=2, description="fill_from_dependency only")
+    min_majority_share: float = Field(0.6, ge=0.6, le=1.0, description="fill_from_dependency only: at least 0.6 "
+                                      "(the default). It can be raised, not lowered: a weaker majority is not evidence.")
+    min_group_size: int = Field(3, ge=3, description="fill_from_dependency only: at least 3 (the default); can be "
+                                "raised, not lowered.")
     min_similarity_to_majority: float | None = Field(None, ge=0.0, le=1.0, description="fill_from_dependency only: change only typo-like values")
     ignore_values: list[str] = Field(default_factory=list, description="fill_from_dependency only: exact values (not substrings) "
                                      "that never count as evidence (placeholders, known-bad values). Rows with them in lhs are skipped; "
@@ -231,6 +233,46 @@ def _ambiguous_mappings(df: pd.DataFrame, plan: RepairPlan, changes: pd.DataFram
     return notes
 
 
+BLOCK_MIN_ROWS = 10        # a minority value held by >= 10 rows...
+BLOCK_MIN_SHARE = 0.2      # ...and >= 20% of its group...
+BLOCK_MAX_SIMILARITY = 0.5  # ...that looks nothing like the majority is a "large dissimilar block"
+
+
+def _large_dissimilar_blocks(df: pd.DataFrame, plan: RepairPlan, changes: pd.DataFrame) -> list[str]:
+    """fill_from_dependency changes that overwrite large blocks of values unlike the majority.
+
+    Random errors are rare and scattered; a big block of a completely different value in a
+    group usually means the group legitimately has two values (the dependency is not real)."""
+    notes = []
+    for op in plan.operations:
+        if op.kind != "fill_from_dependency" or changes.empty:
+            continue
+        # placeholders (declared ignore_values, empty cells) being filled are not "blocks of values"
+        ch = changes[(changes["column"] == op.column) & ~changes["old"].isin(set(op.ignore_values) | {""})]
+        if ch.empty:
+            continue
+        lhs, col = op.lhs, op.column
+        sizes = df.groupby(lhs).size().rename("group_size").reset_index()
+        counts = df.groupby(lhs + [col]).size().rename("block_size").reset_index()
+        rows = df.loc[ch["row_id"], lhs].reset_index(drop=True)
+        rows[col], rows["new"] = ch["old"].values, ch["new"].values
+        rows = rows.merge(sizes, on=lhs).merge(counts, on=lhs + [col])
+        big = rows[(rows["block_size"] >= BLOCK_MIN_ROWS) & (rows["block_size"] >= BLOCK_MIN_SHARE * rows["group_size"])]
+        if big.empty:
+            continue
+        pairs = {(o, n): string_similarity(o, n) for o, n in set(zip(big[col], big["new"]))}
+        big = big[[pairs[(o, n)] < BLOCK_MAX_SIMILARITY for o, n in zip(big[col], big["new"])]]
+        if big.empty:
+            continue
+        ex = big.sort_values("block_size", ascending=False).iloc[0]
+        notes.append(f"{len(big)} of the {len(ch)} cells changed in '{col}' are large blocks of values unlike their "
+                     f"group's majority (e.g. '{ex[col]}' x{ex['block_size']} where the majority is '{ex['new']}'). "
+                     f"Random errors are rare and scattered; a large block of a different value usually means the "
+                     f"group legitimately has two values, i.e. {' + '.join(lhs)} -> {col} does not really hold. "
+                     f"Find evidence in another column before applying.")
+    return notes
+
+
 def preview_repair(ctx, args: PreviewRepairArgs) -> dict:
     plan = args.plan
     state = ctx.agent_state
@@ -253,6 +295,7 @@ def preview_repair(ctx, args: PreviewRepairArgs) -> dict:
     if same:
         warnings.append(f"This plan is identical to {same}, which failed verification. Unless the data changed, it "
                         "will fail again: change the operations or the postconditions.")
+    warnings += _large_dissimilar_blocks(ctx.df, plan, changes)
     warnings += _ambiguous_mappings(ctx.df, plan, changes)
     transitions = (changes.groupby(["column", "old", "new"]).size().sort_values(ascending=False).head(25)
                    .reset_index(name="count").to_dict(orient="records")) if not changes.empty else []

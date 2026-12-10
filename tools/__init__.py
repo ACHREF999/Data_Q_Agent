@@ -20,6 +20,10 @@ def build_registry(include_agent_tools: bool = True) -> ToolRegistry:
                    "to find rare values or filter by regex.", explore.GetDistinctValuesArgs, explore.get_distinct_values))
     reg.register(T("query_rows", "Retrieve rows matching structured filters (paginated) to inspect records in context.",
                    explore.QueryRowsArgs, explore.query_rows))
+    reg.register(T("group_summary", "Summarise a column inside every group of other column(s) in ONE call: group "
+                   "sizes, number of distinct values, and the top values or formats per group (e.g. which states use "
+                   "which zip format). Use it instead of querying groups one by one.",
+                   explore.GroupSummaryArgs, explore.group_summary))
     reg.register(T("find_dependencies", "Discover (approximate) functional dependencies A -> B over the whole table: "
                    "column(s) A whose value determines B in most rows. Broken dependencies point to errors.",
                    dependencies.FindDependenciesArgs, dependencies.find_dependencies))
@@ -50,7 +54,8 @@ def build_registry(include_agent_tools: bool = True) -> ToolRegistry:
                        "Returns an id that repairs must reference.", M.RecordHypothesisArgs, M.record_hypothesis))
         reg.register(T("update_hypothesis", "Update a hypothesis status (supported/rejected/repaired/unresolved) with new evidence.",
                        M.UpdateHypothesisArgs, M.update_hypothesis))
-        reg.register(T("flag_for_human", "Report an issue you cannot resolve safely, with affected rows and the reason.",
+        reg.register(T("flag_for_human", "Report an issue you cannot resolve safely, with the reason. Select the "
+                       "affected rows with filters (e.g. Score matches a regex) or row ids; no need to look them up first.",
                        M.FlagForHumanArgs, M.flag_for_human))
         reg.register(T("get_notebook", "Show your hypotheses, flags and repair log.", M.GetNotebookArgs, M.get_notebook))
         reg.register(T("finish", "End the session with a summary. Refused while repairs are unverified or hypotheses open.",

@@ -1,0 +1,30 @@
+<section id="approaches" data-transition="fade">
+<div class="head">
+<p class="eyebrow">THE PROBLEM SPACE</p>
+<h2>Two classic approaches, and a third way</h2>
+</div>
+<div class="cards3">
+<div class="card stage" style="--i:0">
+<p class="k">APPROACH 1 · RULE-BASED</p>
+<h3>A fixed pipeline of rules</h3>
+<p>For example: for every dependency A → B, overwrite B with the majority of its group.</p>
+<p class="plus">Strength: fast, predictable, needs no model.</p>
+<p class="minus">Weakness: applies every rule everywhere, even where it is wrong (70 correct cells damaged on hospital).</p>
+</div>
+<div class="card stage" style="--i:1">
+<p class="k">APPROACH 2 · ONE-SHOT LLM</p>
+<h3>Ask a model once</h3>
+<p>Send a profile of the table, get a list of fixes back.</p>
+<p class="plus">Strength: world knowledge, flexible.</p>
+<p class="minus">Weakness: one look only. It cannot test an idea or check its own work.</p>
+</div>
+<div class="card hl stage" style="--i:2">
+<p class="k">OUR APPROACH · AGENT</p>
+<h3>An analyst in a loop</h3>
+<p>Investigate → hypothesis → repair → verify, again and again.</p>
+<p class="plus">Strength: can reject a false pattern, and abstain.</p>
+<p class="plus">Safeguard: every repair is verified by Python, never by the LLM.</p>
+</div>
+</div>
+<aside>There are two classic ways to clean data. A rule-based pipeline is fast and predictable, but blind: it applies each rule everywhere. On the hospital dataset it reaches a good score but damages 70 correct cells. Asking an LLM once brings world knowledge, but the model gets a single look and cannot check itself. Our agent sits in between: it works like an analyst, in a loop, and Python checks every repair it makes. Both classic approaches are also our baselines, built on the same tools.</aside>
+</section>

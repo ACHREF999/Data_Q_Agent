@@ -1,0 +1,31 @@
+<section id="architecture">
+<div class="head">
+<p class="eyebrow">ARCHITECTURE</p>
+<h2>Layers with one job each</h2>
+</div>
+<div class="cols">
+<div class="stack">
+<div class="layer llm"><p class="lname">LLM · any OpenAI-compatible provider</p><p class="lfile">agent/llm.py</p></div>
+<x-shape kind="arrow-down" class="arrow"></x-shape>
+<div class="layer"><p class="lname">Agent loop · budget, clock, nudges</p><p class="lfile">agent/loop.py</p></div>
+<x-shape kind="arrow-down" class="arrow"></x-shape>
+<div class="layer"><p class="lname">Tool registry · validates every call</p><p class="lfile">tools/registry.py</p></div>
+<x-shape kind="arrow-down" class="arrow"></x-shape>
+<div class="tools">
+<div class="tool"><p class="tname">Investigate</p><p class="small">profiles, rules, groups</p></div>
+<div class="tool"><p class="tname">Repair</p><p class="small">preview, apply, rollback</p></div>
+<div class="tool"><p class="tname">Verify</p><p class="small">checks run by Python</p></div>
+<div class="tool"><p class="tname">Notebook</p><p class="small">hypotheses, flags, finish</p></div>
+</div>
+<x-shape kind="arrow-down" class="arrow"></x-shape>
+<div class="layer"><p class="lname">ToolContext · data, original, repair log</p><p class="lfile">tools/context.py</p></div>
+</div>
+<div class="notes">
+<div class="note"><p class="strong">The LLM only sees tools</p><p class="small">17 tools, each a Pydantic contract. Results are capped at 6,000 characters.</p></div>
+<div class="note"><p class="strong">Data changes only through repairs</p><p class="small">Preview, apply, verify, roll back. Every cell change is logged.</p></div>
+<div class="note"><p class="strong">No cleaning logic in the loop</p><p class="small">It adds a budget, a turn clock, context trimming and a final rollback.</p></div>
+<div class="note warn"><p class="strong">Evaluation happens outside</p><p class="small">run.py loads the ground truth only after the agent has finished.</p></div>
+</div>
+</div>
+<aside>The model only talks to the tool registry. The registry validates every call against a Pydantic contract and never crashes: errors come back as messages the agent can act on. Tools fall into four groups: investigate, repair, verify, and the agent's notebook of hypotheses and flags. All of them work on one context object that holds the working data, the original data and a log of every change. The loop itself contains no cleaning logic. And the ground truth only enters in run.py, after the agent has finished.</aside>
+</section>
